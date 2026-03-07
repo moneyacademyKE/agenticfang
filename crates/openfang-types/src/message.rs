@@ -59,7 +59,10 @@ pub enum ContentBlock {
         /// The tool name.
         name: String,
         /// The tool input parameters.
-        input: serde_json::Value,
+        input: serde_json::value::Value,
+        /// Optional thought signature required by some reasoning models (e.g. Gemini 2.0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<String>,
     },
     /// A tool result from executing a tool.
     #[serde(rename = "tool_result")]
@@ -148,6 +151,7 @@ impl MessageContent {
                 .iter()
                 .filter_map(|b| match b {
                     ContentBlock::Text { text } => Some(text.as_str()),
+                    ContentBlock::Thinking { thinking } => Some(thinking.as_str()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()

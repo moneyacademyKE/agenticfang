@@ -120,6 +120,8 @@ For Gemini specifically, either `GEMINI_API_KEY` or `GOOGLE_API_KEY` will work.
 
 **Notes:** The Gemini driver is a fully native implementation. It is not OpenAI-compatible. Model goes in the URL path, system prompt via `systemInstruction`, tools via `functionDeclarations`, streaming via `streamGenerateContent?alt=sse`.
 
+**Native Embeddings:** OpenFangs `gemini` provider also supports native text embeddings via the `embedContent` API. To use Gemini embeddings, set `embedding_provider = "gemini"` in the `[memory]` section of your `config.toml`.
+
 ---
 
 ### 4. DeepSeek

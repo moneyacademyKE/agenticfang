@@ -1130,6 +1130,8 @@ pub enum McpTransportEntry {
         command: String,
         #[serde(default)]
         args: Vec<String>,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
     },
     /// HTTP Server-Sent Events.
     Sse { url: String },

@@ -3963,9 +3963,10 @@ impl OpenFangKernel {
 
         for server_config in &servers {
             let transport = match &server_config.transport {
-                McpTransportEntry::Stdio { command, args } => McpTransport::Stdio {
+                McpTransportEntry::Stdio { command, args, cwd } => McpTransport::Stdio {
                     command: command.clone(),
                     args: args.clone(),
+                    cwd: cwd.clone(),
                 },
                 McpTransportEntry::Sse { url } => McpTransport::Sse { url: url.clone() },
             };
@@ -3976,6 +3977,8 @@ impl OpenFangKernel {
                 timeout_secs: server_config.timeout_secs,
                 env: server_config.env.clone(),
             };
+
+            self.extension_health.register(&server_config.name);
 
             match McpConnection::connect(mcp_config).await {
                 Ok(conn) => {
@@ -4071,9 +4074,10 @@ impl OpenFangKernel {
         let mut connected_count = 0;
         for server_config in &new_servers {
             let transport = match &server_config.transport {
-                McpTransportEntry::Stdio { command, args } => McpTransport::Stdio {
+                McpTransportEntry::Stdio { command, args, cwd } => McpTransport::Stdio {
                     command: command.clone(),
                     args: args.clone(),
+                    cwd: cwd.clone(),
                 },
                 McpTransportEntry::Sse { url } => McpTransport::Sse { url: url.clone() },
             };
@@ -4189,9 +4193,10 @@ impl OpenFangKernel {
         self.extension_health.mark_reconnecting(id);
 
         let transport = match &server_config.transport {
-            McpTransportEntry::Stdio { command, args } => McpTransport::Stdio {
+            McpTransportEntry::Stdio { command, args, cwd } => McpTransport::Stdio {
                 command: command.clone(),
                 args: args.clone(),
+                cwd: cwd.clone(),
             },
             McpTransportEntry::Sse { url } => McpTransport::Sse { url: url.clone() },
         };

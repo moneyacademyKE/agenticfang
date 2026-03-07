@@ -45,6 +45,8 @@ pub enum McpTransport {
         command: String,
         #[serde(default)]
         args: Vec<String>,
+        #[serde(default)]
+        cwd: Option<std::path::PathBuf>,
     },
     /// HTTP Server-Sent Events.
     Sse { url: String },
@@ -127,8 +129,8 @@ impl McpConnection {
     /// Connect to an MCP server, perform handshake, and discover tools.
     pub async fn connect(config: McpServerConfig) -> Result<Self, String> {
         let transport = match &config.transport {
-            McpTransport::Stdio { command, args } => {
-                Self::connect_stdio(command, args, &config.env).await?
+            McpTransport::Stdio { command, args, cwd } => {
+                Self::connect_stdio(command, args, cwd.as_ref(), &config.env).await?
             }
             McpTransport::Sse { url } => {
                 // SSRF check: reject private/localhost URLs unless explicitly configured
@@ -401,6 +403,7 @@ impl McpConnection {
     async fn connect_stdio(
         command: &str,
         args: &[String],
+        cwd_dir: Option<&std::path::PathBuf>,
         env_whitelist: &[String],
     ) -> Result<McpTransportHandle, String> {
         // Validate command path (no path traversal)
@@ -437,6 +440,10 @@ impl McpConnection {
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
+
+        if let Some(dir) = cwd_dir {
+            cmd.current_dir(dir);
+        }
 
         // Sandbox: clear environment, only pass whitelisted vars
         cmd.env_clear();
@@ -678,6 +685,7 @@ mod tests {
                     "-y".to_string(),
                     "@modelcontextprotocol/server-github".to_string(),
                 ],
+                cwd: None,
             },
             timeout_secs: 30,
             env: vec!["GITHUB_PERSONAL_ACCESS_TOKEN".to_string()],
@@ -690,7 +698,7 @@ mod tests {
         assert_eq!(back.env, vec!["GITHUB_PERSONAL_ACCESS_TOKEN"]);
 
         match back.transport {
-            McpTransport::Stdio { command, args } => {
+            McpTransport::Stdio { command, args, .. } => {
                 assert_eq!(command, "npx");
                 assert_eq!(args.len(), 2);
             }

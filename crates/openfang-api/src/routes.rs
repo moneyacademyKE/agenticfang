@@ -2773,7 +2773,7 @@ pub async fn health_detail(State(state): State<Arc<AppState>>) -> impl IntoRespo
         "panic_count": health.panic_count,
         "restart_count": health.restart_count,
         "agent_count": state.kernel.registry.count(),
-        "database": if db_ok { "connected" } else { "error" },
+        "database": if db_ok { "ok" } else { "error" },
         "config_warnings": config_warnings,
     }))
 }
@@ -4146,11 +4146,12 @@ pub async fn list_mcp_servers(State(state): State<Arc<AppState>>) -> impl IntoRe
         .iter()
         .map(|s| {
             let transport = match &s.transport {
-                openfang_types::config::McpTransportEntry::Stdio { command, args } => {
+                openfang_types::config::McpTransportEntry::Stdio { command, args, cwd } => {
                     serde_json::json!({
                         "type": "stdio",
                         "command": command,
                         "args": args,
+                        "cwd": cwd,
                     })
                 }
                 openfang_types::config::McpTransportEntry::Sse { url } => {
@@ -7224,30 +7225,31 @@ pub async fn reconnect_integration(
     }
 }
 
-/// GET /api/integrations/health — Health status for all integrations.
 pub async fn integrations_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let health_entries = state.kernel.extension_health.all_health();
-    let entries: Vec<serde_json::Value> = health_entries
+    let entries: HashMap<String, serde_json::Value> = health_entries
         .iter()
         .map(|h| {
-            serde_json::json!({
-                "id": h.id,
-                "status": h.status.to_string(),
-                "tool_count": h.tool_count,
-                "last_ok": h.last_ok.map(|t| t.to_rfc3339()),
-                "last_error": h.last_error,
-                "consecutive_failures": h.consecutive_failures,
-                "reconnecting": h.reconnecting,
-                "reconnect_attempts": h.reconnect_attempts,
-                "connected_since": h.connected_since.map(|t| t.to_rfc3339()),
-            })
+            let is_ready = matches!(h.status, openfang_extensions::IntegrationStatus::Ready);
+            (
+                h.id.clone(),
+                serde_json::json!({
+                    "id": h.id,
+                    "status": h.status.to_string(),
+                    "healthy": is_ready,
+                    "tool_count": h.tool_count,
+                    "last_ok": h.last_ok.map(|t| t.to_rfc3339()),
+                    "last_error": h.last_error,
+                    "consecutive_failures": h.consecutive_failures,
+                    "reconnecting": h.reconnecting,
+                    "reconnect_attempts": h.reconnect_attempts,
+                    "connected_since": h.connected_since.map(|t| t.to_rfc3339()),
+                }),
+            )
         })
         .collect();
 
-    Json(serde_json::json!({
-        "health": entries,
-        "count": entries.len(),
-    }))
+    Json(entries)
 }
 
 /// POST /api/integrations/reload — Hot-reload integration configs and reconnect MCP.

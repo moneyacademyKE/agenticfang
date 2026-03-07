@@ -281,7 +281,9 @@ Configures the SQLite-backed memory substrate, including vector embeddings and m
 ```toml
 [memory]
 # sqlite_path = "/custom/path/openfang.db"
+embedding_provider = "openai"        # openai | gemini | ollama
 embedding_model = "all-MiniLM-L6-v2"
+embedding_api_key_env = "OPENAI_API_KEY"
 consolidation_threshold = 10000
 decay_rate = 0.1
 ```
@@ -289,9 +291,12 @@ decay_rate = 0.1
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `sqlite_path` | path or null | `null` | Explicit path to the SQLite database file. When `null`, defaults to `{data_dir}/openfang.db`. |
+| `embedding_provider` | string or null | `null` | Provider for generating embeddings. Supported: `openai`, `gemini`, `ollama`. When `null`, auto-detects based on available keys/local services. |
 | `embedding_model` | string | `"all-MiniLM-L6-v2"` | Model name used for generating vector embeddings for semantic memory search. |
+| `embedding_api_key_env` | string or null | `null` | Name of the environment variable holding the API key for the embedding provider. |
 | `consolidation_threshold` | u64 | `10000` | Number of stored memories before automatic consolidation is triggered to merge and prune old entries. |
 | `decay_rate` | f32 | `0.1` | Memory confidence decay rate. `0.0` = no decay (memories never fade), `1.0` = aggressive decay. Values between 0.0 and 1.0. |
+| `consolidation_interval_hours` | u64 | `24` | How often to run memory consolidation in hours. `0` = disabled. |
 
 ---
 

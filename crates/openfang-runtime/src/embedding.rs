@@ -109,14 +109,17 @@ fn infer_dimensions(model: &str) -> usize {
         "text-embedding-3-small" => 1536,
         "text-embedding-3-large" => 3072,
         "text-embedding-ada-002" => 1536,
+        // Google Gemini
+        "text-embedding-004" => 768,
+        "gemini-embedding-001" => 3072,
         // Sentence Transformers / local models
         "all-MiniLM-L6-v2" => 384,
         "all-MiniLM-L12-v2" => 384,
         "all-mpnet-base-v2" => 768,
         "nomic-embed-text" => 768,
         "mxbai-embed-large" => 1024,
-        // Default to 1536 (most common)
-        _ => 1536,
+        // Default to 768 (widely compatible)
+        _ => 768,
     }
 }
 
@@ -174,6 +177,131 @@ impl EmbeddingDriver for OpenAIEmbeddingDriver {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Gemini-native embedding driver
+// ---------------------------------------------------------------------------
+
+/// Request body for the Gemini `embedContent` API.
+#[derive(Serialize)]
+struct GeminiEmbedRequest<'a> {
+    model: String,
+    content: GeminiEmbedContent<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_type: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct GeminiEmbedContent<'a> {
+    parts: Vec<GeminiEmbedPart<'a>>,
+}
+
+#[derive(Serialize)]
+struct GeminiEmbedPart<'a> {
+    text: &'a str,
+}
+
+/// Response from the Gemini `embedContent` API.
+#[derive(Deserialize)]
+struct GeminiEmbedResponse {
+    embedding: GeminiEmbedValues,
+}
+
+#[derive(Deserialize)]
+struct GeminiEmbedValues {
+    values: Vec<f32>,
+}
+
+/// Gemini-native embedding driver.
+///
+/// Uses the `embedContent` endpoint which has a different format from OAI-compatible APIs:
+/// `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent`
+pub struct GeminiEmbeddingDriver {
+    api_key: Zeroizing<String>,
+    model: String,
+    client: reqwest::Client,
+    dims: usize,
+}
+
+impl GeminiEmbeddingDriver {
+    pub fn new(model: &str, api_key: String) -> Result<Self, EmbeddingError> {
+        if api_key.is_empty() {
+            return Err(EmbeddingError::MissingApiKey(
+                "GEMINI_API_KEY is required for Gemini embeddings".to_string(),
+            ));
+        }
+        let dims = infer_dimensions(model);
+        Ok(Self {
+            api_key: Zeroizing::new(api_key),
+            model: model.to_string(),
+            client: reqwest::Client::new(),
+            dims,
+        })
+    }
+}
+
+#[async_trait]
+impl EmbeddingDriver for GeminiEmbeddingDriver {
+    async fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        if texts.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let mut results = Vec::with_capacity(texts.len());
+
+        // Gemini embedContent processes one text at a time
+        for text in texts {
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{}:embedContent?key={}",
+                self.model,
+                self.api_key.as_str()
+            );
+
+            let body = GeminiEmbedRequest {
+                model: format!("models/{}", self.model),
+                content: GeminiEmbedContent {
+                    parts: vec![GeminiEmbedPart { text }],
+                },
+                task_type: Some("RETRIEVAL_DOCUMENT"),
+            };
+
+            let resp = self
+                .client
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| EmbeddingError::Http(e.to_string()))?;
+
+            let status = resp.status().as_u16();
+            if status != 200 {
+                let body_text = resp.text().await.unwrap_or_default();
+                return Err(EmbeddingError::Api {
+                    status,
+                    message: body_text,
+                });
+            }
+
+            let data: GeminiEmbedResponse = resp
+                .json()
+                .await
+                .map_err(|e| EmbeddingError::Parse(e.to_string()))?;
+
+            results.push(data.embedding.values);
+        }
+
+        debug!("Embedded {} texts via Gemini (dims={})", results.len(), self.dims);
+        Ok(results)
+    }
+
+    fn dimensions(&self) -> usize {
+        self.dims
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Driver factory
+// ---------------------------------------------------------------------------
+
 /// Create an embedding driver from kernel config.
 pub fn create_embedding_driver(
     provider: &str,
@@ -185,6 +313,17 @@ pub fn create_embedding_driver(
     } else {
         std::env::var(api_key_env).unwrap_or_default()
     };
+
+    // Gemini uses a completely different API format — route to native driver
+    if provider == "gemini" {
+        warn!(
+            provider = %provider,
+            model = %model,
+            "Embedding driver using Gemini API — text content will leave this machine"
+        );
+        let driver = GeminiEmbeddingDriver::new(model, api_key)?;
+        return Ok(Box::new(driver));
+    }
 
     let base_url = match provider {
         "openai" => OPENAI_BASE_URL.to_string(),

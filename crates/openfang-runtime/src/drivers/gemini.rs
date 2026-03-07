@@ -16,7 +16,7 @@ use openfang_types::message::{
 };
 use openfang_types::tool::ToolCall;
 use serde::{Deserialize, Serialize};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use zeroize::Zeroizing;
 
 /// Google Gemini API driver.
@@ -74,10 +74,16 @@ enum GeminiPart {
     FunctionCall {
         #[serde(rename = "functionCall")]
         function_call: GeminiFunctionCallData,
+        #[serde(rename = "thought_signature", alias = "thoughtSignature", skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<String>,
     },
     FunctionResponse {
         #[serde(rename = "functionResponse")]
         function_response: GeminiFunctionResponseData,
+    },
+    #[serde(rename = "thought")]
+    Thought {
+        thought: String,
     },
 }
 
@@ -197,12 +203,13 @@ fn convert_messages(
                         ContentBlock::Text { text } => {
                             parts.push(GeminiPart::Text { text: text.clone() });
                         }
-                        ContentBlock::ToolUse { name, input, .. } => {
+                        ContentBlock::ToolUse { name, input, thought_signature, .. } => {
                             parts.push(GeminiPart::FunctionCall {
                                 function_call: GeminiFunctionCallData {
                                     name: name.clone(),
                                     args: input.clone(),
                                 },
+                                thought_signature: thought_signature.clone(),
                             });
                         }
                         ContentBlock::Image { media_type, data } => {
@@ -228,7 +235,11 @@ fn convert_messages(
                                 },
                             });
                         }
-                        ContentBlock::Thinking { .. } => {}
+                        ContentBlock::Thinking { thinking } => {
+                            parts.push(GeminiPart::Thought {
+                                thought: thinking.clone(),
+                            });
+                        }
                         _ => {}
                     }
                 }
@@ -314,18 +325,24 @@ fn convert_response(resp: GeminiResponse) -> Result<CompletionResponse, LlmError
                             content.push(ContentBlock::Text { text });
                         }
                     }
-                    GeminiPart::FunctionCall { function_call } => {
+                    GeminiPart::FunctionCall { function_call, thought_signature, .. } => {
                         let id = format!("call_{}", uuid::Uuid::new_v4().simple());
                         content.push(ContentBlock::ToolUse {
                             id: id.clone(),
                             name: function_call.name.clone(),
                             input: function_call.args.clone(),
+                            thought_signature: thought_signature.clone(),
                         });
                         tool_calls.push(ToolCall {
                             id,
                             name: function_call.name,
                             input: function_call.args,
                         });
+                    }
+                    GeminiPart::Thought { thought } => {
+                        if !thought.is_empty() {
+                            content.push(ContentBlock::Thinking { thinking: thought });
+                        }
                     }
                     GeminiPart::InlineData { .. } | GeminiPart::FunctionResponse { .. } => {
                         // Shouldn't normally appear in responses, ignore
@@ -521,13 +538,18 @@ impl LlmDriver for GeminiDriver {
 
             // Parse SSE stream
             let mut buffer = String::new();
+            let mut thought_content = String::new();
             let mut text_content = String::new();
-            // Track function calls: (name, args_json)
-            let mut fn_calls: Vec<(String, serde_json::Value)> = Vec::new();
-            let mut finish_reason: Option<String> = None;
+            // Track function calls: (name, args_json, thought_signature)
+            let mut fn_calls: Vec<(String, serde_json::Value, Option<String>)> = Vec::new();
+            let mut finish_reason = None;
             let mut usage = TokenUsage::default();
 
             let mut byte_stream = resp.bytes_stream();
+            if let Ok(json) = serde_json::to_string(&gemini_request) {
+                info!(payload = %json, "Gemini API Stream Request Payload");
+            }
+
             while let Some(chunk_result) = byte_stream.next().await {
                 let chunk = chunk_result.map_err(|e| LlmError::Http(e.to_string()))?;
                 buffer.push_str(&String::from_utf8_lossy(&chunk));
@@ -574,33 +596,45 @@ impl LlmDriver for GeminiDriver {
                                                 .await;
                                         }
                                     }
-                                    GeminiPart::FunctionCall { function_call } => {
-                                        let id = format!("call_{}", uuid::Uuid::new_v4().simple());
-                                        let _ = tx
-                                            .send(StreamEvent::ToolUseStart {
-                                                id: id.clone(),
-                                                name: function_call.name.clone(),
-                                            })
-                                            .await;
-                                        let args_str = serde_json::to_string(&function_call.args)
-                                            .unwrap_or_default();
-                                        let _ = tx
-                                            .send(StreamEvent::ToolInputDelta { text: args_str })
-                                            .await;
-                                        let _ = tx
-                                            .send(StreamEvent::ToolUseEnd {
-                                                id,
-                                                name: function_call.name.clone(),
-                                                input: function_call.args.clone(),
-                                            })
-                                            .await;
-                                        fn_calls.push((
-                                            function_call.name.clone(),
-                                            function_call.args.clone(),
-                                        ));
+                                    GeminiPart::FunctionCall { function_call, thought_signature, .. } => {
+                                        // Deduplicate: some streams repeat metadata
+                                        if !fn_calls.iter().any(|(n, a, _)| n == &function_call.name && a == &function_call.args) {
+                                            let id = format!("call_{}", uuid::Uuid::new_v4().simple());
+                                            let _ = tx
+                                                .send(StreamEvent::ToolUseStart {
+                                                    id: id.clone(),
+                                                    name: function_call.name.clone(),
+                                                })
+                                                .await;
+                                            
+                                            let args_str = serde_json::to_string(&function_call.args)
+                                                .unwrap_or_default();
+                                            let _ = tx
+                                                .send(StreamEvent::ToolInputDelta { text: args_str })
+                                                .await;
+                                            let _ = tx
+                                                .send(StreamEvent::ToolUseEnd {
+                                                    id,
+                                                    name: function_call.name.clone(),
+                                                    input: function_call.args.clone(),
+                                                })
+                                                .await;
+                                            fn_calls.push((
+                                                function_call.name.clone(),
+                                                function_call.args.clone(),
+                                                thought_signature.clone(),
+                                            ));
+                                        }
                                     }
-                                    GeminiPart::InlineData { .. }
-                                    | GeminiPart::FunctionResponse { .. } => {}
+                                    GeminiPart::Thought { thought } => {
+                                        if !thought.is_empty() {
+                                            thought_content.push_str(thought);
+                                            let _ = tx
+                                                .send(StreamEvent::TextDelta { text: format!("<thought>{}</thought>", thought) })
+                                                .await;
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -612,16 +646,21 @@ impl LlmDriver for GeminiDriver {
             let mut content = Vec::new();
             let mut tool_calls = Vec::new();
 
+            if !thought_content.is_empty() {
+                content.push(ContentBlock::Thinking { thinking: thought_content });
+            }
+
             if !text_content.is_empty() {
                 content.push(ContentBlock::Text { text: text_content });
             }
 
-            for (name, args) in fn_calls {
+            for (name, args, sig) in fn_calls {
                 let id = format!("call_{}", uuid::Uuid::new_v4().simple());
                 content.push(ContentBlock::ToolUse {
                     id: id.clone(),
                     name: name.clone(),
                     input: args.clone(),
+                    thought_signature: sig,
                 });
                 tool_calls.push(ToolCall {
                     id,
